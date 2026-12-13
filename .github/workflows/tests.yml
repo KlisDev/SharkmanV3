@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15-intel]
+        os: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -76,6 +76,8 @@ jobs:
             image: debian:stable
           - distro: fedora
             image: fedora:latest
+            # Fedora 45 defaults to Python 3.15, beyond the pinned NumPy wheels.
+            python: python3.12
           - distro: arch
             image: archlinux:latest
     container: ${{ matrix.image }}
@@ -95,7 +97,7 @@ jobs:
                 libgl1 libglib2.0-0 libxrandr2
               ;;
             fedora)
-              dnf install -y python3 python3-pip python3-devel python3-tkinter \
+              dnf install -y python3.12 python3.12-devel python3.12-tkinter \
                 gcc git xorg-x11-server-Xvfb mesa-libGL glib2 libXrandr
               ;;
             arch)
@@ -107,8 +109,10 @@ jobs:
       - name: Trust this container checkout for Git privacy checks
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Install in an isolated environment
+        env:
+          PYTHON_BIN: ${{ matrix.python || 'python3' }}
         run: |
-          python3 -m venv /tmp/sharkman-ci-venv
+          "$PYTHON_BIN" -m venv /tmp/sharkman-ci-venv
           /tmp/sharkman-ci-venv/bin/python -m pip install -e '.[dev,linux]'
       - name: Shared tests and X11 smoke test
         run: |
