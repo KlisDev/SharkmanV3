@@ -46,6 +46,7 @@ class TimingEngine:
         self._zone_velocity = 0.0
         self._fired_zone_fraction: float | None = None
         self._last_zone_fraction = 0.0
+        self._finish_gap_since: float | None = None
         self._finish_since: float | None = None
         self._adaptive_prompt_kind = "normal"
         self.action_count = 0
@@ -76,6 +77,7 @@ class TimingEngine:
         self._zone_velocity = 0.0
         self._fired_zone_fraction = None
         self._last_zone_fraction = 0.0
+        self._finish_gap_since = None
         self._finish_since = None
         self._adaptive_prompt_kind = "normal"
 
@@ -96,7 +98,8 @@ class TimingEngine:
         self._last_marker_at = None
         self._direction_streak = self._motion_sign = 0
         self._last_motion_at = None
-        self._gone_since = self._lost_since = self._finish_since = None
+        self._gone_since = self._lost_since = None
+        self._finish_gap_since = self._finish_since = None
         self._departed_since_fire = False
         if self.state == EngineState.ACQUIRING:
             self.reset()
@@ -141,13 +144,18 @@ class TimingEngine:
             return
         center = (observation.zone_bounds[0] + observation.zone_bounds[1]) / 2.0
         now = observation.timestamp
-        if self._zone_history and self._zone_history[-1][0] == now:
-            return
-        if self._zone_history and (
-            now - self._zone_history[-1][0] > self.timing.meter_loss_grace_ms / 1000.0
-            or abs(center - self._zone_history[-1][1]) > 8.0
-        ):
-            self._zone_history.clear()
+        limit = self.timing.zone_velocity_limit_px_s
+        if self._zone_history:
+            previous_time, previous_center = self._zone_history[-1]
+            gap = now - previous_time
+            if gap <= 0:
+                return
+            # A dropped frame can move an otherwise valid band over 8 pixels.
+            # Allow one pixel for rounding the two observed centers.
+            max_step = max(8.0, limit * gap + 1.0)
+            if (gap > self.timing.meter_loss_grace_ms / 1000.0
+                    or abs(center - previous_center) > max_step):
+                self._zone_history.clear()
         self._zone_history.append((now, center))
         cutoff = now - self.timing.velocity_window_ms / 1000.0
         while self._zone_history and self._zone_history[0][0] < cutoff:
@@ -160,7 +168,6 @@ class TimingEngine:
         times -= times.mean()
         denominator = float(np.dot(times, times))
         speed = float(np.dot(times, values - values.mean()) / denominator) if denominator > 1e-9 else 0.0
-        limit = self.timing.zone_velocity_limit_px_s
         self._zone_velocity = min(limit, max(-limit, speed))
 
     def _regression_velocity(self) -> float:
@@ -215,6 +222,7 @@ class TimingEngine:
         action = FireAction(timestamp, marker, predicted, safe_zone, self._velocity, reason)
         self._last_action_at = timestamp
         self._fired_at = timestamp
+        self._finish_gap_since = self._finish_since = None
         self.action_count += 1
         self.state = EngineState.FIRED
         self._scheduled_fire_at = None
@@ -291,6 +299,11 @@ class TimingEngine:
             return None
         interval_ok = now - self._last_action_at >= self.timing.minimum_input_interval_ms / 1000.0
         if interval_ok and self._direction_streak >= 2 and predicted_inside:
+            # Prefer the center when the runner can wait for it on this frame.
+            # A later crossing would need another capture, so take the safe hit.
+            if (self._scheduled_fire_at is not None
+                    and self._scheduled_fire_at - now <= self.timing.precision_wait_threshold_ms / 1000.0):
+                return None
             self._fired_zone_fraction = self._zone_fraction(observation)
             return self._commit_action(now, marker, predicted, predicted_zone, "latency-compensated crossing")
         return None
@@ -301,9 +314,10 @@ class TimingEngine:
         valid = self._valid(observation)
 
         if not focused:
+            self._gone_since = None
+            self._finish_gap_since = self._finish_since = None
             if self.state not in (EngineState.IDLE, EngineState.WAIT_GONE):
                 self.state = EngineState.WAIT_GONE
-                self._gone_since = None
                 self._scheduled_fire_at = None
                 self._history.clear()
                 self._zone_history.clear()
@@ -386,6 +400,9 @@ class TimingEngine:
 
         if self.state == EngineState.WAIT_GONE:
             if observation.present:
+                # Ordinary rearming needs continuous absence. Only FINISH can
+                # carry its transition time through a partly visible meter.
+                self._gone_since = None
                 fraction = self._zone_fraction(observation)
                 fired_fraction = self._fired_zone_fraction or 0.0
                 fired_at = self._fired_at
@@ -398,8 +415,8 @@ class TimingEngine:
                 partial_gap_confirmed = (
                     self._finish_since is not None
                     or (
-                        self._gone_since is not None
-                        and now - self._gone_since >= self.timing.finish_confirm_ms / 1000.0
+                        self._finish_gap_since is not None
+                        and now - self._finish_gap_since >= self.timing.finish_confirm_ms / 1000.0
                     )
                 )
                 finish_like = (
@@ -467,15 +484,10 @@ class TimingEngine:
                             self._last_zone = observation.zone_bounds
                             self._last_zone_at = now
                             self._scheduled_fire_at = None
-                # The game's FINISH transition can briefly show a narrow or
-                # incomplete target before the broad one. Preserve the
-                # preceding disappearance through those transition frames;
-                # clearing it here used to force a 3.5 s same-gauge retry.
-                if not finish_window_open:
-                    self._gone_since = None
                 return None
             if self._gone_since is None:
                 self._gone_since = now
+                self._finish_gap_since = now
                 self._finish_since = None
                 return None
             if now - self._gone_since >= self.timing.rearm_invisible_ms / 1000.0:

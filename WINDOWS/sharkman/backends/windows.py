@@ -241,7 +241,9 @@ class WindowsBackend(PlatformBackend):
         return np.asarray(shot, dtype=np.uint8)[:, :, :3].copy()
 
     def is_foreground(self, window: WindowInfo) -> bool:
-        if int(user32.GetForegroundWindow()) != window.handle:
+        # During activation changes Windows may briefly have no foreground HWND.
+        foreground = user32.GetForegroundWindow()
+        if not foreground or foreground != window.handle:
             return False
         try:
             current = self._window_info(window.handle)

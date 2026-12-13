@@ -1,10 +1,9 @@
 # SharkmanV3 for Windows
 
 Windows 10/11 is the primary supported platform. Install Python 3.12, then
-double-click `easy_run.py`. The launcher creates an isolated environment in
-`%LOCALAPPDATA%\SharkmanV3\venv-windows`, installs the pinned dependencies
-there, and opens the app without changing global Python packages or filling
-the project folder.
+double-click `easy_run.py`. The launcher installs the pinned dependencies in
+`%LOCALAPPDATA%\SharkmanV3\venv-windows-*` for the selected Python build.
+It reuses a matching legacy `venv-windows` folder when available.
 
 ## First run
 
@@ -67,6 +66,10 @@ Live learning requires a different, validated signal before it can return.
   antialiased edges.
 - **Launcher cannot find Python:** reinstall Python 3.12 and enable the Python
   launcher (`py.exe`) during installation.
+- **NumPy compiler error or missing prebuilt package:** install standard 64-bit
+  CPython 3.12 with Tk, then run `py -3.12 .\WINDOWS\easy_run.py` from the
+  extracted project root. The launcher uses prebuilt NumPy, OpenCV, and Pillow
+  packages and keeps separate environments for different Python versions.
 
 Developer checks from this folder:
 

@@ -21,6 +21,21 @@ def test_sendinput_structures_match_the_native_windows_abi() -> None:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows binding only")
+def test_foreground_transition_blocks_input_and_recovers(monkeypatch) -> None:
+    backend = WindowsBackend()
+    bound = WindowInfo(42, "Roblox", 100, 200, 1280, 657, 96, "windowed")
+    handles = iter((42, None, 0, 43, 42))
+    monkeypatch.setattr("sharkman.backends.windows.user32.GetForegroundWindow", lambda: next(handles))
+    monkeypatch.setattr(backend, "_window_info", lambda _hwnd: bound)
+
+    assert backend.is_foreground(bound)
+    assert not backend.is_foreground(bound)  # Win32 NULL during activation
+    assert not backend.is_foreground(bound)
+    assert not backend.is_foreground(bound)
+    assert backend.is_foreground(bound)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows binding only")
 def test_bound_window_changes_disarm_even_if_it_stays_foreground(monkeypatch) -> None:
     backend = WindowsBackend()
     bound = WindowInfo(42, "Roblox", 100, 200, 1920, 1009, 96, "windowed")

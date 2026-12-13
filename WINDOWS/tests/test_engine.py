@@ -114,6 +114,53 @@ def test_sub_frame_schedule_targets_the_center_between_capture_frames() -> None:
     assert abs(action.predicted_center - 103.0) < 0.01
 
 
+def test_moving_zone_prediction_survives_a_dropped_frame_in_both_directions() -> None:
+    # The marker and green move toward each other at 500 and 250 px/s.
+    # Skipping the 40 ms observation leaves a legitimate 10 px target step.
+    for direction in (1, -1):
+        for times in ((0, 20, 40, 60), (0, 20, 60)):
+            engine = TimingEngine(calibrated_profile())
+            for ms in times:
+                center = 120 + direction * (30 - ms // 4)
+                marker = 120 + direction * (ms / 2 - 50)
+                assert engine.update(observed(ms / 1000, marker, zone=(center - 3, center + 3)), True) is None
+            due = engine.snapshot().scheduled_fire_at
+            assert due is not None
+            assert abs(due + 0.030 - 80 / 750) < 1e-6
+            action = engine.fire_scheduled(due)
+            assert action is not None
+            assert abs(action.predicted_center - sum(action.zone_bounds) / 2) < 1e-6
+
+
+def test_zone_teleport_still_clears_motion_after_a_dropped_frame() -> None:
+    engine = TimingEngine(calibrated_profile())
+    for t, center in ((0, 150), (0.02, 145), (0.06, 105)):
+        engine.update(observed(t, 30, zone=(center - 3, center + 3)), True)
+    assert engine._zone_velocity == 0
+    assert engine.snapshot().scheduled_fire_at is None
+
+
+def test_near_edge_prediction_prefers_reachable_center_in_same_wait_window() -> None:
+    engine = TimingEngine(calibrated_profile())
+    for t, marker in ((0, 61), (0.02, 71), (0.04, 81)):
+        assert engine.update(observed(t, marker, zone=(95, 101)), True) is None
+    due = engine.snapshot().scheduled_fire_at
+    assert due is not None and abs(due - 0.044) < 1e-6
+    action = engine.fire_scheduled(due)
+    assert action is not None
+    assert abs(action.predicted_center - 98) < 1e-6
+    assert engine.fire_scheduled(due) is None
+
+
+def test_inside_prediction_fires_now_when_precision_wait_is_disabled() -> None:
+    profile = calibrated_profile()
+    profile.timing_overrides = {"precision_wait_threshold_ms": 0}
+    engine = TimingEngine(profile)
+    for t, marker in ((0, 61), (0.02, 71), (0.04, 81)):
+        action = engine.update(observed(t, marker, zone=(95, 101)), True)
+    assert action is not None and action.timestamp == 0.04
+
+
 def test_saved_adaptive_toggle_does_not_change_firing_behavior() -> None:
     for enabled in (False, True):
         profile = calibrated_profile()
@@ -227,6 +274,23 @@ def test_direction_reversal_discards_stale_velocity_before_rearming_prediction()
 
     engine.update(observed(4.08, 195, zone=(20, 40)), True)
     assert engine.snapshot().velocity < 0
+
+
+def test_two_separate_visibility_glitches_cannot_unlock_a_second_press() -> None:
+    profile = calibrated_profile()
+    profile.timing_overrides = {"input_latency_ms": 0}
+    engine = TimingEngine(profile)
+    zone = (100, 106)
+    for t, marker in ((0, 40), (0.02, 70), (0.04, 103), (0.16, 103)):
+        engine.update(observed(t, marker, zone=zone), True)
+    assert engine.action_count == 1
+    for t, marker in (
+        (0.20, None), (0.22, 103), (0.34, 103), (0.38, 103),
+        (0.40, None), (0.42, 40), (0.44, 70), (0.46, 103),
+    ):
+        assert engine.update(observed(t, marker, present=marker is not None, zone=zone), True) is None
+    assert engine.state == EngineState.WAIT_GONE
+    assert engine.action_count == 1
 
 
 def test_large_finish_transition_rearms_without_meter_disappearance() -> None:

@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import numpy as np
 
 from sharkman.backends.base import PlatformBackend
 from sharkman.config import CalibrationProfile
-from sharkman.models import WindowInfo
+from sharkman.models import MeterObservation, WindowInfo
 from sharkman.runner import LiveRunner
 
 from .helpers import calibrated_profile
@@ -87,6 +88,22 @@ def test_stop_always_releases_space_even_before_thread_start() -> None:
     runner.stop()
 
     assert backend.releases == 1
+
+
+def test_detection_consuming_short_center_wait_rechecks_current_position(monkeypatch) -> None:
+    # The center is due at 44 ms. A 5 ms detection finishes 1 ms late but
+    # within the safe zone. An 11 ms detection has already missed the zone.
+    for detection_time, expected_actions in ((0.005, 1), (0.011, 0)):
+        runner, logs = make_runner(FakeBackend())
+        for timestamp, marker in ((0, 61), (0.02, 71)):
+            runner.engine.update(MeterObservation(timestamp, True, 1, marker, zone_bounds=(95, 101)), True)
+        clock = iter((0.04, 0.04, 0.04 + detection_time, 0.04 + detection_time))
+        monkeypatch.setattr("sharkman.runner.time", SimpleNamespace(perf_counter=lambda clock=clock: next(clock)))
+        runner.detector.detect = lambda _crop, t: MeterObservation(t, True, 1, 81, zone_bounds=(95, 101))
+        runner.on_update = lambda *_, current=runner: current.stop_event.set()
+        runner._run()
+        assert not any("Stopped:" in message for message in logs)
+        assert runner.engine.action_count == expected_actions
 
 
 def test_runner_refuses_unvalidated_calibration_before_capture() -> None:

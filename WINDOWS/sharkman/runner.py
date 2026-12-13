@@ -241,8 +241,11 @@ class LiveRunner:
                     if scheduled_at is not None:
                         remaining = scheduled_at - time.perf_counter()
                         precision_window = timing.precision_wait_threshold_ms / 1000.0
-                        if 0.0 < remaining <= precision_window:
-                            self.stop_event.wait(remaining)
+                        if precision_window > 0 and remaining <= precision_window:
+                            # Detection itself can consume a short wait. The engine
+                            # rechecks lateness and the projected zone at dispatch.
+                            if remaining > 0:
+                                self.stop_event.wait(remaining)
                             if not self.stop_event.is_set() and not self.pause_event.is_set():
                                 action = self.engine.fire_scheduled(time.perf_counter())
                 if action and not self.dry_run:

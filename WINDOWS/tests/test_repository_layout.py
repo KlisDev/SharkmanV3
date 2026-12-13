@@ -48,6 +48,37 @@ def test_windows_launcher_and_linux_backend_import_without_side_effects() -> Non
     assert issubclass(linux_backend.LinuxX11Backend, PlatformBackend)
 
 
+def test_windows_launcher_skips_incompatible_cache_and_retries_failed_install(tmp_path, monkeypatch) -> None:
+    launcher = _load("sharkman_retry_launcher", ROOT / "WINDOWS" / "easy_run.py")
+    monkeypatch.setattr(launcher, "DATA_DIR", tmp_path)
+    legacy = tmp_path / "venv-windows"
+    legacy.mkdir()
+    config = legacy / "pyvenv.cfg"
+    config.write_text(
+        f"home = {sys.base_prefix}\nversion = 3.10.1\nexecutable = python.exe\n", encoding="utf-8"
+    )
+    selected = launcher._environment_path()
+    assert selected != legacy and selected.parent == tmp_path
+    monkeypatch.setattr(launcher, "VENV", selected)
+    python = launcher._venv_python()
+    python.parent.mkdir(parents=True)
+    python.touch()
+    installs = []
+
+    def install(command):
+        installs.append(command)
+        if len(installs) == 1:
+            raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(launcher.subprocess, "check_call", install)
+    with pytest.raises(subprocess.CalledProcessError):
+        launcher._bootstrap()
+    assert launcher._bootstrap() == python
+    assert launcher._bootstrap() == python
+    assert len(installs) == 2
+    assert config.is_file()
+
+
 def test_linux_preflight_rejects_wayland_and_missing_display(monkeypatch) -> None:
     preflight = _load("sharkman_linux_preflight", ROOT / "LINUX" / "preflight.py")
     monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
